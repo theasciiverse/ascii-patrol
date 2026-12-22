@@ -59,6 +59,10 @@ jobs:
           path: dist/*
 
   macos:
+    # off while GitHub's Mac runners are oversubscribed: macos-carry brings
+    # the last release's macOS archives instead; set this back to true and
+    # put macos for macos-carry in release's needs to build them again
+    if: false
     strategy:
       fail-fast: false
       matrix:
@@ -88,11 +92,40 @@ jobs:
           name: ${{ matrix.target }}
           path: dist/*
 
-  windows:
+  macos-carry:
+    # carries the macOS archives of $MAC_FROM over unchanged (this release
+    # changes nothing on the Mac side)
     runs-on: ubuntu-24.04
     env:
-      TARGET: x86_64-pc-windows-gnu
-      CROSS: x86_64-w64-mingw32
+      MAC_FROM: 1.7+20220502-av.1
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Download the previous macOS archives
+        run: |
+          mkdir -p dist
+          gh release download "$MAC_FROM" -R "$GITHUB_REPOSITORY" -p '*-apple-darwin*' -D dist
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apple-darwin
+          path: dist/*
+
+  windows:
+    # cross-built on Linux: apt's MinGW-w64 for x64, llvm-mingw (pinned) for
+    # ARM64
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-pc-windows-gnu, cross: x86_64-w64-mingw32 }
+          - { target: aarch64-pc-windows-gnu, cross: aarch64-w64-mingw32 }
+    runs-on: ubuntu-24.04
+    env:
+      TARGET: ${{ matrix.target }}
+      CROSS: ${{ matrix.cross }}
+      LLVM_MINGW: llvm-mingw-20261202-ucrt-ubuntu-22.04-x86_64
+      LLVM_MINGW_SHA256: a6e2251b0e80035795726afe6b8f5be7c095826ff28434188ce18c4b82f0802b
     steps:
       - uses: actions/checkout@v4
         with:
@@ -101,7 +134,17 @@ jobs:
       - name: Build and package
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq g++-mingw-w64-x86-64 zip
+          sudo apt-get install -y -qq zip
+          if [ "$CROSS" = x86_64-w64-mingw32 ]; then
+            sudo apt-get install -y -qq g++-mingw-w64-x86-64
+          else
+            curl -fsSL -o "$RUNNER_TEMP/llvm-mingw.tar.xz" \
+              "https://github.com/mstorsjo/llvm-mingw/releases/download/20261202/$LLVM_MINGW.tar.xz"
+            echo "$LLVM_MINGW_SHA256  $RUNNER_TEMP/llvm-mingw.tar.xz" | sha256sum -c
+            tar -xJf "$RUNNER_TEMP/llvm-mingw.tar.xz" -C "$RUNNER_TEMP"
+            export PATH="$RUNNER_TEMP/$LLVM_MINGW/bin:$PATH"
+            echo "$RUNNER_TEMP/$LLVM_MINGW/bin" >> "$GITHUB_PATH"
+          fi
           make -f asciiverse/Makefile -j4 PLATFORM=win CXX=$CROSS-g++ CC=$CROSS-gcc LDFLAGS="-s"
           file asciipat.exe
           # system DLLs only
@@ -114,7 +157,7 @@ jobs:
           path: dist/*
 
   release:
-    needs: [linux, macos, windows]
+    needs: [linux, macos-carry, windows]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4
